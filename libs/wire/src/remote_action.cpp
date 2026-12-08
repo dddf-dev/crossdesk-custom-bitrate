@@ -102,6 +102,7 @@ void ResetHostInfo(HostInfo& info) {
   info.bottom = nullptr;
   info.supports_privacy_screen = false;
   info.supports_video_settings = false;
+  info.supports_max_bitrate = false;
   info.supports_high_frame_rate = false;
   info.supports_video_codec_status = false;
   info.supports_text_input = false;
@@ -325,6 +326,8 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
                                   {"preference", action.vs.preference},
                                   {"request_id", action.vs.request_id},
                                   {"accepted", action.vs.accepted}};
+      if (action.vs.has_max_bitrate)
+        object["video_settings"]["max_bitrate_bps"] = action.vs.max_bitrate_bps;
       break;
     case ControlType::audio_capture:
       object["audio_capture"] = action.a;
@@ -373,6 +376,7 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
           {"displays", displays},
           {"supports_privacy_screen", action.i.supports_privacy_screen},
           {"supports_video_settings", action.i.supports_video_settings},
+          {"supports_max_bitrate", action.i.supports_max_bitrate},
           {"supports_high_frame_rate", action.i.supports_high_frame_rate},
           {"supports_video_codec_status", action.i.supports_video_codec_status},
           {"supports_text_input", action.i.supports_text_input},
@@ -568,6 +572,14 @@ bool RemoteAction::FromJson(const std::string& json_string,
           return false;
         output.vs.request_id = request_id.get<uint32_t>();
         output.vs.accepted = settings.value("accepted", false);
+        if (settings.contains("max_bitrate_bps")) {
+          const auto& mb = settings.at("max_bitrate_bps");
+          if (!mb.is_number_integer()) return false;
+          const auto mb_val = mb.get<int64_t>();
+          if (mb_val < 0 || mb_val > 60000000) return false;
+          output.vs.max_bitrate_bps = static_cast<int>(mb_val);
+          output.vs.has_max_bitrate = true;
+        }
         break;
       }
       case ControlType::audio_capture:
@@ -663,6 +675,8 @@ bool RemoteAction::FromJson(const std::string& json_string,
             host_info_object.value("supports_high_frame_rate", false);
         output.i.supports_video_settings =
             host_info_object.value("supports_video_settings", false);
+        output.i.supports_max_bitrate =
+            host_info_object.value("supports_max_bitrate", false);
         output.i.supports_video_codec_status =
             host_info_object.value("supports_video_codec_status", false);
         output.i.supports_deskhub_preview =

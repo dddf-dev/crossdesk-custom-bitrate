@@ -1,0 +1,91 @@
+name: Build Custom Windows Portable (Bitrate Slider)
+
+on:
+  push:
+    branches:
+      - custom-bitrate-v178
+  workflow_dispatch:
+
+env:
+  XMAKE_MIN_VERSION: "3.1.1"
+  VERSION_NUM: "1.7.8-1-20261201"
+  XMAKE_GLOBALDIR: D:\xmake_global
+
+jobs:
+  build-windows-portable:
+    name: Build Custom CrossDesk Windows x64 Portable
+    runs-on: windows-2022
+    steps:
+      - name: Cache xmake dependencies
+        uses: actions/cache@v5
+        with:
+          path: D:\xmake_global\.xmake\packages
+          key: "${{ runner.os }}-xmake-deps-custom-${{ hashFiles('xmake.lua') }}"
+          restore-keys: |
+            ${{ runner.os }}-xmake-deps-custom-
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Apply custom minirtc bitrate slider patches
+        shell: pwsh
+        run: |
+          python scripts/apply-minirtc-bitrate-patch.py deps/submodules/minirtc
+          git -C deps/submodules/minirtc diff --stat
+
+      - name: Ensure minimum Xmake version
+        uses: ./.github/actions/ensure-xmake
+        with:
+          minimum-version: ${{ env.XMAKE_MIN_VERSION }}
+
+      - name: Update xmake repositories
+        run: xmake repo -u
+
+      - name: Build Portable CrossDesk (x64, WMF HW H265/H264)
+        run: |
+          xmake f --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=false --CROSSDESK_PORTABLE=true -y
+          xmake b -vy crossdesk
+
+      - name: Package Portable Zip
+        shell: pwsh
+        run: |
+          $buildDir = "${{ github.workspace }}\build\windows\x64\release"
+          $portableDir = "${{ github.workspace }}\portable"
+          New-Item -ItemType Directory -Force -Path $portableDir
+
+          $portableFiles = @(
+            @("crossdesk.exe", "CrossDesk.exe"),
+            @("crossdesk_service.exe", "crossdesk_service.exe"),
+            @("crossdesk_session_helper.exe", "crossdesk_session_helper.exe"),
+            @("crossdesk_privacy_cursor_helper.exe", "crossdesk_privacy_cursor_helper.exe"),
+            @("crossdesk_privacy_window.dll", "crossdesk_privacy_window.dll"),
+            @("slint_cpp.dll", "slint_cpp.dll")
+          )
+
+          foreach ($file in $portableFiles) {
+            $source = Join-Path $buildDir $file[0]
+            $destination = Join-Path $portableDir $file[1]
+            if (!(Test-Path $source)) {
+              throw "Missing portable package file: $source"
+            }
+            Copy-Item $source $destination -Force
+          }
+
+          Copy-Item (Join-Path $buildDir "*.dll") $portableDir -Force
+
+          $driverDir = Join-Path $buildDir "usbmmidd_v2"
+          if (Test-Path (Join-Path $driverDir "deviceinstaller64.exe")) {
+            Copy-Item $driverDir (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
+          }
+
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "${{ github.workspace }}\crossdesk-win-x64-portable-custom.zip" -Force
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: crossdesk-win-x64-portable-custom
+          path: ${{ github.workspace }}/crossdesk-win-x64-portable-custom.zip
+          retention-days: 7
