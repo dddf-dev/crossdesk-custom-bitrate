@@ -414,7 +414,8 @@ void PeerEventHandler::OnReceiveDataBuffer(
     if (!runtime->IsAuthorizedController(remote_id)) return;
     if (remote_action.type == ControlType::touch_frame && source_id != runtime->mouse_label_) return;
     if (remote_action.type == ControlType::text_input &&
-        source_id != runtime->keyboard_label_) return;
+        source_id != runtime->keyboard_label_ &&
+        source_id != kWebControlStream) return;
     if (runtime->remote_input_.Push(remote_id, remote_action) ==
         RemoteInputDispatcher::Result::overflow)
       LOG_WARN(

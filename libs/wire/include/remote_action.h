@@ -162,6 +162,7 @@ struct HostInfo {
   bool supports_privacy_screen;
   bool supports_video_settings;
   bool supports_max_bitrate;
+  bool supports_web_text_input;
   bool supports_high_frame_rate;
   bool supports_video_codec_status;
   bool supports_text_input;
