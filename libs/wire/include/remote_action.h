@@ -195,6 +195,8 @@ struct HostInfo {
   // Optional capability; absent in legacy desktop and web host information.
   bool supports_privacy_screen;
   bool supports_video_settings;
+  bool supports_max_bitrate;
+  bool supports_web_text_input;
   bool supports_microphone;
   bool supports_high_frame_rate;
   bool supports_video_codec_status;
@@ -256,6 +258,8 @@ struct VideoSettings {
   int preference;  // 0: frame rate, 1: quality, 2: balanced
   uint32_t request_id;
   bool accepted;  // Only meaningful in video_settings_status.
+  int max_bitrate_bps;  // 0: auto, >0: manual cap in bps
+  bool has_max_bitrate;
 };
 
 struct VideoCodecStatus {
@@ -266,7 +270,10 @@ struct VideoCodecStatus {
 inline bool ValidVideoSettings(const VideoSettings& settings) {
   return settings.quality >= 0 && settings.quality <= 2 &&
          IsVideoFrameRate(settings.frame_rate) &&
-         settings.preference >= 0 && settings.preference <= 2;
+         settings.preference >= 0 && settings.preference <= 2 &&
+         (!settings.has_max_bitrate ||
+          (settings.max_bitrate_bps >= 0 &&
+           settings.max_bitrate_bps <= 60000000));
 }
 
 inline constexpr std::size_t kMaxTextInputBytes = 16 * 1024;

@@ -743,6 +743,7 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   action.display_resolutions = QueryHostDisplayResolutions();
   action.preferred_display_resolutions = preferences;
   action.i.supports_video_settings = true;
+  action.i.supports_max_bitrate = true;
 #ifndef __OHOS__
   action.i.supports_microphone = UserSessionFeaturesAvailable();
 #endif
@@ -751,6 +752,7 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   // Controller HostInfo is sent after the receive side has entered Connected.
   action.i.supports_cursor_image = advertise_trust;
   action.i.supports_text_input = devices_.SupportsTextInput();
+  action.i.supports_web_text_input = action.i.supports_text_input;
   action.i.supports_native_touch = devices_.SupportsNativeTouch();
   action.i.supports_native_pen = devices_.SupportsNativePen();
   action.i.uses_wayland_pointer = devices_.UsesWaylandPointer();
