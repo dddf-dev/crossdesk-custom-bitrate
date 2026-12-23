@@ -1,6 +1,9 @@
 name: Build Custom Windows Portable v1.7.13-4 (AMD AMF + VBR + Slider + QoS Diag)
 
 on:
+  push:
+    branches:
+      - custom-v1713-4
   workflow_dispatch:
 
 env:
