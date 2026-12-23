@@ -1,0 +1,78 @@
+name: Build Custom Windows Portable v1.7.13-4 (AMD AMF + VBR + Slider + QoS Diag)
+
+on:
+  workflow_dispatch:
+
+env:
+  XMAKE_MIN_VERSION: "3.1.1"
+  VERSION_NUM: "1.7.13-4-20261223"
+  XMAKE_GLOBALDIR: D:\xmake_global
+  AMD_AMF_SDK_DIR: ${{ github.workspace }}/build/amf-sdk
+
+jobs:
+  build-windows-portable:
+    name: Build Custom CrossDesk v1.7.13-4 x64 Portable (AMD AMF + VBR)
+    runs-on: windows-2022
+    steps:
+      - name: Cache xmake dependencies
+        uses: actions/cache@v5
+        with:
+          path: D:\xmake_global\.xmake\packages
+          key: "${{ runner.os }}-xmake-deps-custom-v1713-4-${{ hashFiles('xmake.lua') }}"
+          restore-keys: |
+            ${{ runner.os }}-xmake-deps-custom-
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Verify MiniRTC SHA and apply custom v1.7.13-4 patches
+        shell: pwsh
+        run: |
+          $minirtcSha = git -C deps/submodules/minirtc rev-parse HEAD
+          Write-Host "MiniRTC SHA: $minirtcSha"
+          if ($minirtcSha -ne "c21198257bff6e130f572de8a326f3860ba0b75c") {
+            throw "Unexpected MiniRTC SHA: $minirtcSha"
+          }
+          python scripts/apply-minirtc-v1713-patch.py deps/submodules/minirtc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C deps/submodules/minirtc diff --stat
+
+      - name: Ensure minimum Xmake version
+        uses: ./.github/actions/ensure-xmake
+        with:
+          minimum-version: ${{ env.XMAKE_MIN_VERSION }}
+
+      - name: Checkout AMD AMF SDK headers
+        uses: actions/checkout@v5
+        with:
+          repository: GPUOpen-LibrariesAndSDKs/AMF
+          ref: ba07d1b3c7c7ee0d846125cffc1d6d78a020c45a
+          path: build/amf-sdk
+          sparse-checkout: amf/public/include
+          persist-credentials: false
+
+      - name: Update xmake repositories
+        run: xmake repo -u
+
+      - name: Build and package Windows portable ZIP (AMD AMF + VBR)
+        shell: pwsh
+        run: |
+          xmake f -v -p windows -a x64 -m release --CROSSDESK_VERSION=$env:VERSION_NUM --CROSSDESK_PORTABLE=true --USE_CUDA=false "--AMD_AMF_SDK_DIR=$env:AMD_AMF_SDK_DIR" -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake b -vy crossdesk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./apps/desktop/scripts/windows/pkg.ps1 -Version $env:VERSION_NUM -Arch x64 -Portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zipPath = "apps/desktop/scripts/windows/crossdesk-win-x64-portable-$env:VERSION_NUM.zip"
+          Get-FileHash -Algorithm SHA256 -Path $zipPath | Format-List
+
+      - name: Upload portable test artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: crossdesk-win-x64-portable-v1713-4-amf-vbr
+          path: ${{ github.workspace }}/apps/desktop/scripts/windows/crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip
+          if-no-files-found: error
+          retention-days: 7

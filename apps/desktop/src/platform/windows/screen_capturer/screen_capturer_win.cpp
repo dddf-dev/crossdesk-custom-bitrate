@@ -1429,7 +1429,11 @@ void ScreenCapturerWin::RebuildAliasesFromImpl(bool preserve_backend_slots) {
     return;
   }
   // DXGI, GDI and WGC all retain their negotiated slots during live updates.
-  if (!preserve_backend_slots) backend_to_canonical_.assign(current.size(), -1);
+  if (!preserve_backend_slots) {
+    backend_to_canonical_.assign(current.size(), -1);
+  } else if (backend_to_canonical_.size() < current.size()) {
+    backend_to_canonical_.resize(current.size(), -1);
+  }
   const auto previous_handles = handle_to_canonical_index_;
   handle_to_canonical_index_.clear();
   std::unordered_map<std::string, size_t> name_counts;
@@ -1451,10 +1455,13 @@ void ScreenCapturerWin::RebuildAliasesFromImpl(bool preserve_backend_slots) {
     const auto& di = current[current_index];
     int canonical_index = -1;
     if (preserve_backend_slots) {
-      // New outputs have no registered wire stream in this session.
-      if (current_index >= backend_to_canonical_.size() ||
-          backend_to_canonical_[current_index] < 0) continue;
-      canonical_index = backend_to_canonical_[current_index];
+      if (current_index < backend_to_canonical_.size() &&
+          backend_to_canonical_[current_index] >= 0 &&
+          backend_to_canonical_[current_index] <
+              static_cast<int>(canonical_displays_.size()) &&
+          !used[backend_to_canonical_[current_index]]) {
+        canonical_index = backend_to_canonical_[current_index];
+      }
     }
     auto old_handle = previous_handles.find(di.handle);
     if (canonical_index < 0 && old_handle != previous_handles.end() &&
@@ -1464,8 +1471,18 @@ void ScreenCapturerWin::RebuildAliasesFromImpl(bool preserve_backend_slots) {
     }
     if (canonical_index < 0) {
       for (size_t i = 0; i < canonical_displays_.size(); ++i) {
+        const int dw = std::abs(di.width - canonical_displays_[i].width);
+        const int dh = std::abs(di.height - canonical_displays_[i].height);
         if (!used[i] && (similar(di, canonical_displays_[i]) ||
-                         (di.is_primary && canonical_displays_[i].is_primary))) {
+                         (di.width > 0 && dw <= 20 && dh <= 20))) {
+          canonical_index = static_cast<int>(i);
+          break;
+        }
+      }
+    }
+    if (canonical_index < 0) {
+      for (size_t i = 0; i < canonical_displays_.size(); ++i) {
+        if (!used[i] && di.is_primary && canonical_displays_[i].is_primary) {
           canonical_index = static_cast<int>(i);
           break;
         }
