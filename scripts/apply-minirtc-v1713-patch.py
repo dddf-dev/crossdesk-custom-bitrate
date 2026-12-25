@@ -69,7 +69,8 @@ def main() -> None:
                 "        D3D11AdapterVendorId(encoder_device) == kAmdAdapterVendorId ||\n"
                 "        (has_vendor && _wcsicmp(vendor, L\"VEN_1002\") == 0);\n"
                 "    const bool request_amd_hevc_vbr =\n"
-                "        allow_amd_hevc_vbr && codec_ == VideoCodecType::H265 && is_amd_encoder;",
+                "        allow_amd_hevc_vbr && codec_ == VideoCodecType::H265 && is_amd_encoder;\n"
+                "    is_amd_encoder_ = is_amd_encoder;",
             ),
             (
                 "    hr = SetUint(api_.Get(), CODECAPI_AVEncCommonRateControlMode,\n"
@@ -187,12 +188,37 @@ def main() -> None:
                 "          geometry_changed ? \"geometry_changed\"\n"
                 "          : reconfigure_   ? \"reconfigure\"\n"
                 "                           : \"reopen_for_bitrate\";\n"
-                "      LOG_INFO(\"WMF encoder rebuild: codec={} {}x{} -> {}x{} bitrate={} reason={}\",\n"
+                "      LOG_INFO(\"WMF encoder rebuild: codec={} {}x{} -> {}x{} bitrate={} fps={}->{} reason={}\",\n"
                 "               CodecName(), config_.init_width, config_.init_height,\n"
-                "               raw.Width(), raw.Height(), config_.init_bitrate, rebuild_reason);\n"
+                "               raw.Width(), raw.Height(), config_.init_bitrate,\n"
+                "               streaming_fps_, config_.max_frame_rate, rebuild_reason);\n"
                 "      config_.init_width = static_cast<int>(raw.Width());\n"
                 "      config_.init_height = static_cast<int>(raw.Height());\n"
                 "      HRESULT hr = Initialize();",
+            ),
+            (
+                "  bool use_driver_buffer_ = false;",
+                "  bool use_driver_buffer_ = false;\n"
+                "  bool is_amd_encoder_ = false;",
+            ),
+            (
+                "    if (!impl_->encoder_) return -1;\n"
+                "    if (impl_->config_.max_frame_rate != frame_rate) impl_->reconfigure_ = true;\n"
+                "    impl_->config_.max_frame_rate = frame_rate;\n"
+                "    impl_->input_frame_rate_ = frame_rate;\n"
+                "    return 0;",
+                "    if (!impl_->encoder_) return -1;\n"
+                "    const int prev_fps = impl_->config_.max_frame_rate;\n"
+                "    impl_->config_.max_frame_rate = frame_rate;\n"
+                "    impl_->input_frame_rate_ = frame_rate;\n"
+                "    const bool is_amd_hevc =\n"
+                "        impl_->codec_ == VideoCodecType::H265 &&\n"
+                "        (impl_->is_amd_encoder_ || impl_->capture_vendor_ == kAmdAdapterVendorId);\n"
+                "    if (prev_fps != frame_rate &&\n"
+                "        (!is_amd_hevc || frame_rate > impl_->streaming_fps_)) {\n"
+                "      impl_->reconfigure_ = true;\n"
+                "    }\n"
+                "    return 0;",
             ),
         ],
     )
@@ -231,13 +257,19 @@ def main() -> None:
                 "  Diagnostics GetDiagnostics(int64_t now_ms) const;",
             ),
             (
+                "  void ResetProbe();",
+                "  void ResetProbe();\n"
+                "  void SoftenProbe(double loss_ratio, int64_t now_ms);",
+            ),
+            (
                 "  int acknowledged_bps_ = 0;\n"
                 "  int64_t last_received_rate_ms_ = -1;",
                 "  int acknowledged_bps_ = 0;\n"
                 "  int64_t last_received_rate_ms_ = -1;\n"
                 "  int last_received_bps_ = 0;\n"
                 "  int last_sent_bps_ = 0;\n"
-                "  int max_video_bps_ = 0;",
+                "  int max_video_bps_ = 0;\n"
+                "  int64_t last_probe_soften_ms_ = -1;",
             ),
         ],
     )
@@ -268,11 +300,125 @@ def main() -> None:
                 "}",
             ),
             (
+                "  } else if (budget_.receiver_bps > 0 &&\n"
+                "             bitrate_bps < budget_.receiver_bps * 0.8) {\n"
+                "    healthy_since_ms_ = -1;\n"
+                "    probe_floor_bps_ = 0;\n"
+                "  }",
+                "  } else if (budget_.receiver_bps > 0 &&\n"
+                "             bitrate_bps < budget_.receiver_bps * 0.8) {\n"
+                "    healthy_since_ms_ = -1;\n"
+                "    if (probe_floor_bps_ > 0) {\n"
+                "      probe_floor_bps_ = std::max(\n"
+                "          bitrate_bps,\n"
+                "          static_cast<int>(std::min(probe_floor_bps_, budget_.network_bps) * 0.85));\n"
+                "    }\n"
+                "  }",
+            ),
+            (
+                "    if (budget_.loss_ratio > 0.02) {\n"
+                "      ResetProbe();\n"
+                "      last_loss_ms_ = now_ms;\n"
+                "    }",
+                "    if (budget_.loss_ratio > 0.02) {\n"
+                "      const bool sparse_blip =\n"
+                "          lost > 0 && lost <= 2 && expected < 16 &&\n"
+                "          (last_loss_ms_ < 0 || now_ms - last_loss_ms_ >= 2000);\n"
+                "      if (!sparse_blip) {\n"
+                "        SoftenProbe(budget_.loss_ratio, now_ms);\n"
+                "      }\n"
+                "      last_loss_ms_ = now_ms;\n"
+                "    }",
+            ),
+            (
+                "void WebQosController::ResetProbe() {\n"
+                "  healthy_since_ms_ = -1;\n"
+                "  probe_floor_bps_ = 0;\n"
+                "  acknowledged_bps_ = 0;\n"
+                "}\n\n"
+                "void WebQosController::BackOff(double factor, int64_t now_ms) {\n"
+                "  ResetProbe();\n"
+                "  if (last_backoff_ms_ >= 0 && now_ms - last_backoff_ms_ < 1000) return;\n"
+                "  last_backoff_ms_ = now_ms;\n"
+                "  estimator_.SetSendBitrate(\n"
+                "      DataRate::BitsPerSec(std::max(\n"
+                "          kMinNetworkBps, static_cast<int>(budget_.network_bps * factor))),\n"
+                "      Timestamp::Millis(now_ms));\n"
+                "  budget_.network_bps =\n"
+                "      std::min(budget_.network_bps, estimator_.target_rate().bps<int>());\n"
+                "}",
+                "void WebQosController::ResetProbe() {\n"
+                "  healthy_since_ms_ = -1;\n"
+                "  probe_floor_bps_ = 0;\n"
+                "  acknowledged_bps_ = 0;\n"
+                "}\n\n"
+                "void WebQosController::SoftenProbe(double loss_ratio, int64_t now_ms) {\n"
+                "  healthy_since_ms_ = -1;\n"
+                "  if (last_probe_soften_ms_ >= 0 && now_ms - last_probe_soften_ms_ < 500) {\n"
+                "    return;\n"
+                "  }\n"
+                "  last_probe_soften_ms_ = now_ms;\n"
+                "  const double factor = loss_ratio > 0.20   ? 0.70\n"
+                "                        : loss_ratio > 0.08 ? 0.80\n"
+                "                                            : 0.88;\n"
+                "  const int basis = probe_floor_bps_ > 0\n"
+                "      ? std::min(probe_floor_bps_, budget_.network_bps)\n"
+                "      : budget_.network_bps;\n"
+                "  if (basis > 0) {\n"
+                "    probe_floor_bps_ =\n"
+                "        std::max(kMinNetworkBps, static_cast<int>(basis * factor));\n"
+                "  }\n"
+                "  if (acknowledged_bps_ > 0) {\n"
+                "    acknowledged_bps_ = static_cast<int>(acknowledged_bps_ * 0.85);\n"
+                "  }\n"
+                "}\n\n"
+                "void WebQosController::BackOff(double factor, int64_t now_ms) {\n"
+                "  healthy_since_ms_ = -1;\n"
+                "  if (last_backoff_ms_ >= 0 && now_ms - last_backoff_ms_ < 1000) return;\n"
+                "  last_backoff_ms_ = now_ms;\n"
+                "  const int backed_off = std::max(\n"
+                "      kMinNetworkBps, static_cast<int>(budget_.network_bps * factor));\n"
+                "  probe_floor_bps_ =\n"
+                "      probe_floor_bps_ > 0 ? std::min(probe_floor_bps_, backed_off) : backed_off;\n"
+                "  acknowledged_bps_ = std::min(acknowledged_bps_, backed_off);\n"
+                "  estimator_.SetSendBitrate(\n"
+                "      DataRate::BitsPerSec(backed_off),\n"
+                "      Timestamp::Millis(now_ms));\n"
+                "  budget_.network_bps =\n"
+                "      std::min(budget_.network_bps, estimator_.target_rate().bps<int>());\n"
+                "}",
+            ),
+            (
                 "  // Even when RR owns loss estimation, fresh browser loss must stop a probe.\n"
-                "  if (expected > 0 && lost > expected * 0.02) {",
+                "  if (expected > 0 && lost > expected * 0.02) {\n"
+                "    ResetProbe();\n"
+                "    last_loss_ms_ = now_ms;\n"
+                "  }",
                 "  last_received_bps_ = received_bps;\n"
                 "  // Even when RR owns loss estimation, fresh browser loss must stop a probe.\n"
-                "  if (expected > 0 && lost > expected * 0.02) {",
+                "  if (expected > 0 && lost > expected * 0.02) {\n"
+                "    const bool sparse_blip =\n"
+                "        lost > 0 && lost <= 2 && expected < 16 &&\n"
+                "        (last_loss_ms_ < 0 || now_ms - last_loss_ms_ >= 2000);\n"
+                "    if (!sparse_blip) {\n"
+                "      SoftenProbe(static_cast<double>(lost) / expected, now_ms);\n"
+                "    }\n"
+                "    last_loss_ms_ = now_ms;\n"
+                "  }",
+            ),
+            (
+                "  if (budget_.feedback_age_ms > 1500 || budget_.loss_ratio > 0.02)\n"
+                "    probe_floor_bps_ = 0;\n"
+                "  if (can_probe && (last_probe_ms_ < 0 || now_ms - last_probe_ms_ >= 1000)) {\n"
+                "    probe_floor_bps_ = static_cast<int>(budget_.network_bps * 1.08) + 8000;\n"
+                "    last_probe_ms_ = now_ms;\n"
+                "  }",
+                "  if (budget_.feedback_age_ms > 5000)\n"
+                "    probe_floor_bps_ = 0;\n"
+                "  if (can_probe && (last_probe_ms_ < 0 || now_ms - last_probe_ms_ >= 1000)) {\n"
+                "    probe_floor_bps_ = static_cast<int>(budget_.network_bps * 1.15) + 64000;\n"
+                "    last_probe_ms_ = now_ms;\n"
+                "  }",
             ),
             (
                 "WebQosController::Budget WebQosController::Update(int64_t now_ms,",

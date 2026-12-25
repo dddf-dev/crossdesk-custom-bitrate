@@ -8,7 +8,7 @@ on:
 
 env:
   XMAKE_MIN_VERSION: "3.1.1"
-  VERSION_NUM: "1.7.13-4-20261223"
+  VERSION_NUM: "1.7.13-4-20261225"
   XMAKE_GLOBALDIR: D:\xmake_global
   AMD_AMF_SDK_DIR: ${{ github.workspace }}/build/amf-sdk
 
@@ -75,7 +75,7 @@ jobs:
       - name: Upload portable test artifact
         uses: actions/upload-artifact@v6
         with:
-          name: crossdesk-win-x64-portable-v1713-4-amf-vbr
+          name: crossdesk-win-x64-portable-v1713-4-20261225-amf-vbr
           path: ${{ github.workspace }}/apps/desktop/scripts/windows/crossdesk-win-x64-portable-${{ env.VERSION_NUM }}.zip
           if-no-files-found: error
           retention-days: 7
